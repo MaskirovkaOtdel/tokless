@@ -28,11 +28,11 @@ func TestPersistedToklessCommandMetachars(t *testing.T) {
 	defer func() { IsWin = origIsWin }()
 	IsWin = true
 	cases := map[string]string{
-		`C:\Users\A&B\tokless.exe`:      `"C:/Users/A&B/tokless.exe" rtk-hook claude`,
-		`C:\Users\a^b\tokless.exe`:      `"C:/Users/a^b/tokless.exe" rtk-hook claude`,
-		`C:\Users\a(b)\tokless.exe`:     `"C:/Users/a(b)/tokless.exe" rtk-hook claude`,
-		`C:\Users\%PATH%\tokless.exe`:   `"C:/Users/%PATH%/tokless.exe" rtk-hook claude`,
-		"C:\\Users\\a$b\\tokless.exe":   `"C:/Users/a\$b/tokless.exe" rtk-hook claude`,
+		`C:\Users\A&B\tokless.exe`:        `"C:/Users/A&B/tokless.exe" rtk-hook claude`,
+		`C:\Users\a^b\tokless.exe`:        `"C:/Users/a^b/tokless.exe" rtk-hook claude`,
+		`C:\Users\a(b)\tokless.exe`:       `"C:/Users/a(b)/tokless.exe" rtk-hook claude`,
+		`C:\Users\%PATH%\tokless.exe`:     `"C:/Users/%PATH%/tokless.exe" rtk-hook claude`,
+		"C:\\Users\\a$b\\tokless.exe":     `"C:/Users/a\$b/tokless.exe" rtk-hook claude`,
 		"C:\\Users\\O'Brien\\tokless.exe": `"C:/Users/O'Brien/tokless.exe" rtk-hook claude`,
 	}
 	for exe, want := range cases {
