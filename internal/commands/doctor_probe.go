@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
@@ -21,11 +22,52 @@ type runtimeIssue struct {
 	detail string
 }
 
+// Doctor probes the same live spawn once per agent that wires it (codegraph
+// --version alone can burn its full 5s timeout per agent). Within one doctor
+// run, identical probes share a single execution.
+type probeCall struct {
+	done   chan struct{}
+	detail string
+}
+
+var doctorProbeCache = struct {
+	sync.Mutex
+	enabled bool
+	calls   map[string]*probeCall
+}{calls: map[string]*probeCall{}}
+
+func resetDoctorProbeCache() {
+	doctorProbeCache.Lock()
+	doctorProbeCache.enabled = true
+	doctorProbeCache.calls = map[string]*probeCall{}
+	doctorProbeCache.Unlock()
+}
+
+func cachedProbe(key string, fn func() string) string {
+	doctorProbeCache.Lock()
+	if !doctorProbeCache.enabled {
+		doctorProbeCache.Unlock()
+		return fn()
+	}
+	if call, ok := doctorProbeCache.calls[key]; ok {
+		doctorProbeCache.Unlock()
+		<-call.done
+		return call.detail
+	}
+	call := &probeCall{done: make(chan struct{})}
+	doctorProbeCache.calls[key] = call
+	doctorProbeCache.Unlock()
+	call.detail = fn()
+	close(call.done)
+	return call.detail
+}
+
 // probeAgentRuntime checks that wired hook/MCP commands can actually resolve
 func probeAgentRuntime(agentID string) []runtimeIssue {
 	var out []runtimeIssue
 	for _, cmd := range managedHookCommands(agentID) {
-		if detail := probeHookCommand(cmd); detail != "" {
+		cmd := cmd
+		if detail := cachedProbe("hook\x00"+cmd, func() string { return probeHookCommand(cmd) }); detail != "" {
 			out = append(out, runtimeIssue{kind: "hook", detail: detail})
 		}
 	}
@@ -35,7 +77,9 @@ func probeAgentRuntime(agentID string) []runtimeIssue {
 		}
 	}
 	for _, spawn := range managedMcpSpawns(agentID) {
-		if detail := probeMcpSpawn(spawn.Command, spawn.Args); detail != "" {
+		spawn := spawn
+		key := "mcp\x00" + spawn.Command + "\x00" + strings.Join(spawn.Args, "\x00")
+		if detail := cachedProbe(key, func() string { return probeMcpSpawn(spawn.Command, spawn.Args) }); detail != "" {
 			out = append(out, runtimeIssue{kind: "mcp", detail: detail})
 		}
 	}
@@ -126,6 +170,9 @@ func liveHook(fields []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
+	// Grandchildren can hold stdout open after the direct child exits;
+	// bound pipe drain so a healthy probe does not burn the full timeout.
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(nil)
 	var stderr bytes.Buffer
 	cmd.Stdout = &bytes.Buffer{}
@@ -230,6 +277,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if err != nil {
@@ -250,6 +298,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil && isSpawnFail(err, string(out)) {
 		return "mcp not runnable: " + shortPath(exe)
