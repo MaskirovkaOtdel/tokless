@@ -67,6 +67,13 @@ func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	return res
 }
 
+// PrepareCommandForTreeKill puts c in its own process group (unix) so
+// KillProcessTree can reap grandchildren, e.g. behind cmd /c shims.
+func PrepareCommandForTreeKill(c *exec.Cmd) { prepareCommandForTreeKill(c) }
+
+// KillProcessTree force-kills c and its descendants.
+func KillProcessTree(c *exec.Cmd) { killProcessTree(c) }
+
 func runCmd(c *exec.Cmd, ctx context.Context) error {
 	if ctx == nil {
 		return c.Run()
@@ -85,16 +92,28 @@ func runCmd(c *exec.Cmd, ctx context.Context) error {
 	}
 }
 
+// executableExts are the PATHEXT entries exec.Command can actually run.
+// PATHEXT often also lists .PS1/.VBS/.JS etc.; returning those gives a path
+// that cannot be spawned directly.
+var executableExts = map[string]bool{".exe": true, ".cmd": true, ".bat": true, ".com": true}
+
 // whichCache memoizes Which per PATH/PATHEXT snapshot. Doctor/update call
 // Which dozens of times; each uncached call stats every PATH dir per
 // PATHEXT entry. Any PATH change (PrependProcessPath included) misses.
+// IsWin is part of the key: it selects the separator, PATHEXT filtering
+// and quote trimming, so a result cached under one mode must never be
+// served under the other.
 var (
 	whichMu    sync.Mutex
 	whichCache = map[string]string{}
 )
 
 func whichCacheKey(bin, pathEnv string) string {
-	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT")
+	win := "0"
+	if IsWin {
+		win = "1"
+	}
+	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT") + "\x00" + win
 }
 
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
@@ -126,12 +145,26 @@ func whichUncached(bin, pathEnv string) string {
 		if pe == "" {
 			pe = ".EXE;.CMD;.BAT"
 		}
-		exts = strings.Split(pe, ";")
-		exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		if executableExts[strings.ToLower(filepath.Ext(bin))] {
+			exts = []string{""} // already has an extension; do not append another
+		} else {
+			for _, e := range strings.Split(pe, ";") {
+				// Lowercase: PATHEXT is usually uppercase (.EXE) but the
+				// file on disk may not be, and case-sensitive filesystems
+				// (and tests simulating Windows on Linux) would miss it.
+				if e = strings.ToLower(strings.TrimSpace(e)); executableExts[e] {
+					exts = append(exts, e)
+				}
+			}
+			exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
+		}
 	} else {
 		exts = []string{""}
 	}
 	for _, dir := range strings.Split(pathEnv, sep) {
+		if IsWin {
+			dir = strings.Trim(strings.TrimSpace(dir), `"`) // quoted PATH entries are legal on Windows
+		}
 		if dir == "" {
 			continue
 		}
@@ -150,7 +183,7 @@ func FindBinary(bin string, extraDirs []string) string {
 		return p
 	}
 	names := []string{bin}
-	if IsWin {
+	if IsWin && !executableExts[strings.ToLower(filepath.Ext(bin))] {
 		names = []string{bin + ".exe", bin + ".cmd", bin + ".bat", bin}
 	}
 	for _, dir := range extraDirs {
@@ -203,6 +236,13 @@ func RtkInstallDirs() []string {
 	}
 	return []string{filepath.Join(Home(), ".local", "bin")}
 }
+
+// binaryHealthyTimeout bounds --version probes so a hung binary cannot hang
+// the caller; generous enough for a first run under AV/Gatekeeper scans.
+var binaryHealthyTimeout = 8 * time.Second
+
+// rtkProbeTimeout is tighter: ResolveRtkBin runs on every shell command.
+var rtkProbeTimeout = 3 * time.Second
 
 type binaryHealthEntry struct {
 	Size int64 `json:"size"`
@@ -288,11 +328,22 @@ func storeBinaryHealthDisk(p string, entry binaryHealthEntry) {
 	}
 }
 
-// BinaryHealthy probes --version for a dot - rejects shims and 0-byte files.
-// Result is cached in-process and on disk keyed by path+size+mtime: this
-// runs in the per-shell-command rtk-rewrite hook (fresh process each time),
-// where the probe spawn cost roughly as much as tokless startup itself.
+// BinaryHealthy probes --version for a dot — rejects shims and 0-byte files.
 func BinaryHealthy(p string) bool {
+	return binaryHealthyWithin(p, binaryHealthyTimeout)
+}
+
+// binaryHealthyWithin is BinaryHealthy with a caller-chosen probe bound.
+// The result is cached in-process and on disk keyed by path+size+mtime:
+// this runs in the per-shell-command rtk-rewrite hook (fresh process each
+// time), where the probe spawn cost roughly as much as tokless startup
+// itself. A cached verdict is only ever stored for a probe that ran to
+// completion, so it is timeout-independent and safe to serve under any
+// bound (serving it spawns nothing). A probe killed by its timeout is
+// never cached: the binary may be slow-but-healthy under a looser bound,
+// or only transiently hung, and a cached false would poison both the
+// tight ResolveRtkBin probe and BinaryHealthy for the whole TTL.
+func binaryHealthyWithin(p string, timeout time.Duration) bool {
 	info, statErr := os.Stat(p)
 	if statErr == nil {
 		binaryHealthMu.Lock()
@@ -311,9 +362,11 @@ func BinaryHealthy(p string) bool {
 			return entry.OK
 		}
 	}
-	r := Run(p, []string{"--version"}, RunOptions{Capture: true})
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	r := Run(p, []string{"--version"}, RunOptions{Capture: true, Ctx: ctx})
 	ok := r.Code == 0 && strings.Contains(r.Stdout, ".")
-	if statErr == nil {
+	if statErr == nil && ctx.Err() == nil {
 		entry := binaryHealthEntry{Size: info.Size(), Mod: info.ModTime().UnixNano(), OK: ok, Ts: time.Now().UnixMilli()}
 		binaryHealthMu.Lock()
 		binaryHealthMem[p] = entry
@@ -326,7 +379,7 @@ func BinaryHealthy(p string) bool {
 // ResolveRtkBin finds a working rtk binary, surviving PATH drift.
 func ResolveRtkBin() string {
 	if p := Which("rtk"); p != "" {
-		if BinaryHealthy(p) {
+		if binaryHealthyWithin(p, rtkProbeTimeout) {
 			return p
 		}
 	}

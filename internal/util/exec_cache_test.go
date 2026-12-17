@@ -106,6 +106,88 @@ func TestWhichCacheInvalidatesOnPathChange(t *testing.T) {
 	}
 }
 
+// A probe killed by its timeout must not be cached: the same binary is
+// healthy under a looser bound, and a cached false would poison both
+// the tight ResolveRtkBin probe and BinaryHealthy for the whole TTL.
+func TestBinaryHealthyTimeoutNotCached(t *testing.T) {
+	resetExecCaches(t)
+	SetHomeOverride(t.TempDir())
+	t.Cleanup(func() { SetHomeOverride("") })
+	t.Setenv("TOKLESS_TEST", "")
+	dir := t.TempDir()
+	var fake string
+	if runtime.GOOS == "windows" {
+		fake = filepath.Join(dir, "slowrtk.bat")
+		if err := os.WriteFile(fake, []byte("@echo off\r\nping -n 2 127.0.0.1 >nul\r\necho rtk 1.0.0\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fake = filepath.Join(dir, "slowrtk")
+		if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 1\necho rtk 1.0.0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if binaryHealthyWithin(fake, 100*time.Millisecond) {
+		t.Fatal("timed-out probe reported healthy")
+	}
+	binaryHealthMu.Lock()
+	_, cached := binaryHealthMem[fake]
+	binaryHealthMu.Unlock()
+	if cached {
+		t.Fatal("timed-out probe was cached in memory")
+	}
+	if disk := loadBinaryHealthDisk(); disk != nil {
+		if _, ok := disk[fake]; ok {
+			t.Fatal("timed-out probe was cached on disk")
+		}
+	}
+	if !binaryHealthyWithin(fake, 10*time.Second) {
+		t.Fatal("slow-but-healthy binary reported unhealthy under looser bound")
+	}
+}
+
+// Which cache key must include IsWin and PATHEXT: both select the
+// PATHEXT filtering, so a result cached under one mode/snapshot must
+// never be served under another.
+func TestWhichCacheKeyIncludesIsWinAndPathExt(t *testing.T) {
+	resetExecCaches(t)
+	origIsWin := IsWin
+	t.Cleanup(func() { IsWin = origIsWin })
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "tokless-which-win.exe")
+	if err := os.WriteFile(exe, []byte("dummy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("PATHEXT", ".EXE")
+	IsWin = false
+	if got := Which("tokless-which-win"); got != "" {
+		t.Fatalf("unix-mode Which = %q, want empty (no bare binary)", got)
+	}
+	IsWin = true
+	if got := Which("tokless-which-win"); !strings.EqualFold(got, exe) {
+		t.Fatalf("windows-mode Which = %q, want %q (stale unix cache?)", got, exe)
+	}
+	// PATHEXT filtering: .PS1 is not spawnable, so it must not match,
+	// and changing PATHEXT must miss the cache.
+	ps1 := filepath.Join(dir, "tokless-which-ps1.ps1")
+	if err := os.WriteFile(ps1, []byte("dummy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATHEXT", ".PS1;.EXE")
+	if got := Which("tokless-which-ps1"); got != "" {
+		t.Fatalf("Which matched non-executable PATHEXT entry: %q", got)
+	}
+	cmd := filepath.Join(dir, "tokless-which-ps1.cmd")
+	if err := os.WriteFile(cmd, []byte("dummy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATHEXT", ".CMD")
+	if got := Which("tokless-which-ps1"); !strings.EqualFold(got, cmd) {
+		t.Fatalf("Which after PATHEXT change = %q, want %q", got, cmd)
+	}
+}
+
 func BenchmarkBinaryHealthyCached(b *testing.B) {
 	dir := b.TempDir()
 	SetHomeOverride(b.TempDir())
