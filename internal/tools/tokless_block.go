@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/HoangP8/tokless/internal/agents"
+	"github.com/HoangP8/tokless/internal/core"
 	"github.com/HoangP8/tokless/internal/util"
 )
 
@@ -272,6 +273,40 @@ func RemoveOwnerSafe(agent, owner string) error {
 		return nil
 	}
 	return removeOwnerInPath(path, cur, owner)
+}
+
+// ClaimedOwner reports loose claimed presence: a canonical (possibly stale)
+// managed block exists, even if its body no longer matches exactly. Resync
+// gates on this so drift can be repaired; Verify stays exact via HasOwner.
+// Legacy/generic user sections are not claimed, so they never trigger wire.
+func ClaimedOwner(agent, owner string) bool {
+	path := instructionPath(agent)
+	if agent == "kilo" {
+		path = kiloInstructionsPath()
+	}
+	if path == "" {
+		return false
+	}
+	raw, ok := util.ReadFileSafe(path)
+	if !ok {
+		return false
+	}
+	_, blocks, _ := fileParts(stripLegacy(raw))
+	for _, b := range blocks {
+		if b.owner == owner {
+			return true
+		}
+	}
+	return false
+}
+
+func instructionWiredAny(owner string, agents []string) map[string]core.VerifyFn {
+	out := map[string]core.VerifyFn{}
+	for _, agent := range agents {
+		agent := agent
+		out[agent] = func() *bool { return core.BoolPtr(ClaimedOwner(agent, owner)) }
+	}
+	return out
 }
 
 // HasOwner reports whether owner appears in the managed body.

@@ -636,11 +636,12 @@ func TestDoctorAgentRowsSelectedInstructionNotConfiguredShowsNotConfigured(t *te
 		t.Fatal(err)
 	}
 	rows := strings.Join(doctorAgentRows(agentReport{id: "amp", label: "Amp", installed: true}), "\n")
-	if !strings.Contains(rows, "Ponytail (status unavailable)") || !strings.Contains(rows, "Caveman (status unavailable)") {
-		t.Fatalf("instruction-only tools without verification must report unavailable, not false negative: %s", rows)
-	}
-	if strings.Contains(rows, "Ponytail (not configured)") || strings.Contains(rows, "Caveman (not configured)") {
-		t.Fatalf("missing VerifyFor must not report not configured: %s", rows)
+	// Amp now has VerifyFor for instruction tools, so an empty home is a
+	// true negative: not configured, not status unavailable.
+	for _, want := range []string{"Ponytail (not configured)", "Caveman (not configured)", "Karpathy Principles (not configured)"} {
+		if !strings.Contains(rows, want) {
+			t.Fatalf("want %q in rows: %s", want, rows)
+		}
 	}
 	if strings.Contains(rows, util.Sym.Check+" instructions") {
 		t.Fatalf("unwired instruction branch should not show success: %s", rows)

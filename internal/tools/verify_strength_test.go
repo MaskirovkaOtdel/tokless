@@ -33,6 +33,8 @@ func TestHasOwnerRequiresManagedContent(t *testing.T) {
 func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	util.PinToklessPersisted(filepath.Join(dir, "tokless"))
+	t.Cleanup(func() { util.PinToklessPersisted("") })
 	ext := filepath.Join(dir, "extensions", "rtk.ts")
 	if err := os.MkdirAll(filepath.Dir(ext), 0o755); err != nil {
 		t.Fatal(err)
@@ -43,7 +45,10 @@ func TestPiRtkExtensionValidRequiresExactContent(t *testing.T) {
 	if piRtkExtensionValid() {
 		t.Fatal("foreign rtk.ts reported valid")
 	}
-	if !writePiRtkExtension(ext) || !piRtkExtensionValid() {
+	if !writePiRtkExtension(ext) {
+		t.Fatal("writePiRtkExtension failed")
+	}
+	if !piRtkExtensionValid() {
 		t.Fatal("written extension not valid")
 	}
 }

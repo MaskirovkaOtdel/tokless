@@ -88,6 +88,9 @@ func TestCodegraphVerifyWrappedVsUnwrapped(t *testing.T) {
 	if !mcpConfigure("claude", "codegraph") {
 		t.Fatal("mcpConfigure claude codegraph failed")
 	}
+	if !WriteOwner("claude", "codegraph") {
+		t.Fatal("failed to write codegraph owner block")
+	}
 	if got := codegraphVerify("claude"); !got {
 		t.Fatal("codegraphVerify(claude) should pass after wrapped configure")
 	}

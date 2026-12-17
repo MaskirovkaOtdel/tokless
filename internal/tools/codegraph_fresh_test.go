@@ -65,6 +65,9 @@ func TestCodegraphConfigureMcp(t *testing.T) {
 	t.Setenv("TOKLESS_TEST", "1")
 
 	codegraphConfigureMcp("opencode")
+	if !WriteOwner("opencode", "codegraph") {
+		t.Fatal("failed to write codegraph owner block")
+	}
 	op := util.OpenCodePathsResolved()
 
 	if !codegraphVerify("opencode") {

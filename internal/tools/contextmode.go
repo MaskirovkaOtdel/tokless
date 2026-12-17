@@ -1002,6 +1002,13 @@ func ctxUnwireHarness(agent string) core.AgentFn {
 // Register wires all tools into the core registry, in canonical order.
 // MD-block write order follows this sequence.
 func Register() {
+	for _, tool := range []*core.ToolManifest{caveman, ponytail, principles} {
+		agents := make([]string, 0, len(tool.WireFor))
+		for agent := range tool.WireFor {
+			agents = append(agents, agent)
+		}
+		tool.WiredAnyFor = instructionWiredAny(tool.ID, agents)
+	}
 	core.RegisterTool(rtk)
 	core.RegisterTool(caveman)
 	core.RegisterTool(codegraph)
