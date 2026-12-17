@@ -291,9 +291,9 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 			"rtk":          {Installed: strp("0.43.0"), Latest: strp("0.43.0"), Channel: "github", Present: false},
 			"codegraph":    {Installed: nil, Latest: strp("1.1.6"), Channel: "npm", Present: false},
 			"context-mode": {Installed: nil, Latest: strp("1.0.169"), Channel: "npm", Present: false},
-		"headroom":     {Installed: strp("0.35.0"), Latest: strp("0.35.0"), Channel: "uv", Present: HeadroomInstalled()},
-		"tokless":      {Installed: strp("0.1.0"), Latest: strp("0.1.0"), Channel: "npm", Present: false},
-		"projectmem":   {Installed: strp("0.3.4"), Latest: strp("0.3.4"), Channel: "uv", Present: false},
+			"headroom":     {Installed: strp("0.35.0"), Latest: strp("0.35.0"), Channel: "uv", Present: HeadroomInstalled()},
+			"tokless":      {Installed: strp("0.1.0"), Latest: strp("0.1.0"), Channel: "npm", Present: false},
+			"projectmem":   {Installed: strp("0.3.4"), Latest: strp("0.3.4"), Channel: "uv", Present: false},
 		}
 		if len(ids) == 0 {
 			return all
@@ -311,18 +311,20 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 	}
 	// Latest (slow, network) is cached; installed (fast, local) is always live.
 	latest := cachedLatestFor(force, ids)
-	// Installed probes spawn (rtk --version, npm ls fallbacks): run them
-	// concurrently like the latest lookups instead of serially per tool.
-	out := map[string]VersionInfo{}
+	// Installed probes spawn per tool; run them concurrently.
+	type probe struct {
+		id        string
+		installed *string
+		present   bool
+	}
+	probes := make([]probe, len(ids))
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, id := range ids {
-		ch, ok := versionChannels[id]
-		if !ok {
+	for i, id := range ids {
+		if _, ok := versionChannels[id]; !ok {
 			continue
 		}
 		wg.Add(1)
-		go func(id, ch string) {
+		go func(i int, id string) {
 			defer wg.Done()
 			installed := InstalledVersionFor(id)
 			present := installed != nil
@@ -332,12 +334,17 @@ func gatherVersions(force bool, ids ...string) map[string]VersionInfo {
 			case "projectmem":
 				present = ProjectmemInstalled()
 			}
-			mu.Lock()
-			out[id] = VersionInfo{Installed: installed, Latest: latest[id], Channel: ch, Present: present}
-			mu.Unlock()
-		}(id, ch)
+			probes[i] = probe{id, installed, present}
+		}(i, id)
 	}
 	wg.Wait()
+	out := map[string]VersionInfo{}
+	for _, pr := range probes {
+		if pr.id == "" {
+			continue
+		}
+		out[pr.id] = VersionInfo{Installed: pr.installed, Latest: latest[pr.id], Channel: versionChannels[pr.id], Present: pr.present}
+	}
 	return out
 }
 
