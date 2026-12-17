@@ -1,5 +1,8 @@
 name: ci
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -14,6 +17,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -33,7 +38,7 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: |
-          npm install -g context-mode@latest @colbymchenry/codegraph --silent || true
+          npm install -g context-mode@2.2.4 @colbymchenry/codegraph@1.6.7 --silent || true
           go test -count=1 ./...
 
       - name: Build

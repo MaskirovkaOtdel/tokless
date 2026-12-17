@@ -227,7 +227,8 @@ func downloadToFile(ctx context.Context, url string, f *os.File) error {
 		_ = f.Close()
 		return fmt.Errorf("download status %s", resp.Status)
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	// Bound download size; release binaries are tens of MB.
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -292,11 +293,13 @@ func verifySHA256(path, want string) error {
 // swapBinary replaces the running exe with the verified download.
 func swapBinary(exe, download string) error {
 	if runtime.GOOS != "windows" {
-		// Backup first so a failed second rename (or a crash between
-		// renames) can roll back instead of leaving no binary.
+		// Hardlink backup first so a failed rename can roll back. The
+		// running image must not be moved aside: /proc/self/exe would
+		// then resolve to the backup path. Rename-over is atomic and
+		// keeps the old inode alive for the running process.
 		old := fmt.Sprintf("%s.old.%d", exe, os.Getpid())
 		_ = os.Remove(old)
-		if err := os.Rename(exe, old); err != nil {
+		if err := os.Link(exe, old); err != nil {
 			return err
 		}
 		if err := os.Rename(download, exe); err != nil {
@@ -455,7 +458,25 @@ func fetchLatestReleaseTag() string {
 	if json.NewDecoder(resp.Body).Decode(&j) != nil {
 		return ""
 	}
-	return strings.TrimPrefix(j.TagName, "v")
+	tag := strings.TrimPrefix(j.TagName, "v")
+	if !validReleaseTag(tag) {
+		return ""
+	}
+	return tag
+}
+
+// validReleaseTag accepts only version-shaped tags; the tag is interpolated
+// into the download URL and may come from the on-disk cache.
+func validReleaseTag(tag string) bool {
+	if tag == "" || len(tag) > 64 {
+		return false
+	}
+	for _, r := range tag {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '.' || r == '-' || r == '+') {
+			return false
+		}
+	}
+	return tag[0] >= '0' && tag[0] <= '9'
 }
 
 // selfUpdateCacheTTL bounds how stale a cached "latest tag" may be.
@@ -485,7 +506,7 @@ func selfUpdateCachedTag() (tag string, fresh bool) {
 		Tag string `json:"tag"`
 		Ts  int64  `json:"ts"`
 	}
-	if json.Unmarshal(b, &c) != nil {
+	if json.Unmarshal(b, &c) != nil || (c.Tag != "" && !validReleaseTag(c.Tag)) {
 		return "", false
 	}
 	age := time.Since(time.UnixMilli(c.Ts))
