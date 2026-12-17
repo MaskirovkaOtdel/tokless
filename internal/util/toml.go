@@ -46,10 +46,33 @@ func (b *TomlBlock) Set(k string, v TomlValue) {
 }
 
 func tomlEscapeStr(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\n", `\n`)
-	return s
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			// Control chars and invalid UTF-8 (range yields U+FFFD)
+			// must not be written raw: invalid TOML.
+			if r < 0x20 || r == 0x7f {
+				b.WriteString(`\u00`)
+				const hex = "0123456789ABCDEF"
+				b.WriteByte(hex[byte(r)>>4])
+				b.WriteByte(hex[byte(r)&0xf])
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
 }
 
 func fmtTomlValue(v TomlValue) string {
@@ -304,7 +327,7 @@ func SetTomlTopKey(src, key, value string) string {
 	line := key + ` = "` + tomlEscapeStr(value) + `"`
 	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=.*$`)
 	if re.MatchString(src) {
-		return re.ReplaceAllString(src, line)
+		return re.ReplaceAllLiteralString(src, line)
 	}
 	if src == "" {
 		return line + "\n"
@@ -314,10 +337,13 @@ func SetTomlTopKey(src, key, value string) string {
 
 // GetTomlTopKey reads a root-level string key's value ("" if absent).
 func GetTomlTopKey(src, key string) string {
-	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=[ \t]*"([^"]*)"`)
+	re := regexp.MustCompile(`(?m)^[ \t]*(?:` + escapeRe(key) + `|"` + escapeRe(key) + `"|'` + escapeRe(key) + `')[ \t]*=[ \t]*"((?:\\.|[^"\\])*)"`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
 		return ""
+	}
+	if v, err := strconv.Unquote(`"` + m[1] + `"`); err == nil {
+		return v
 	}
 	return m[1]
 }
