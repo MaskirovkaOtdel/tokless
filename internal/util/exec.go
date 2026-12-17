@@ -145,7 +145,7 @@ var (
 )
 
 func whichCacheKey(bin, pathEnv string) string {
-	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT")
+	return bin + "\x00" + pathEnv + "\x00" + os.Getenv("PATHEXT") + "\x00" + map[bool]string{true: "win", false: "unix"}[IsWin]
 }
 
 // Which finds an executable on PATH, honoring PATHEXT on Windows.
@@ -159,6 +159,11 @@ func Which(bin string) string {
 	}
 	whichMu.Unlock()
 	found := whichUncached(bin, pathEnv)
+	if found == "" {
+		// Never cache negatives: installers create the binary mid-run
+		// (uv bootstrap) under an unchanged PATH.
+		return found
+	}
 	whichMu.Lock()
 	if len(whichCache) > 512 {
 		whichCache = map[string]string{}
@@ -182,7 +187,7 @@ func whichUncached(bin, pathEnv string) string {
 		} else {
 			for _, e := range strings.Split(pe, ";") {
 				if executableExts[strings.ToLower(e)] {
-					exts = append(exts, e)
+					exts = append(exts, e, strings.ToLower(e))
 				}
 			}
 			exts = append(exts, "") // bare name matches MSYS-style extensionless binaries
