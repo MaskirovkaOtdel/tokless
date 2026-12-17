@@ -986,7 +986,9 @@ func AllowAntigravityEntry(entry string) {
 }
 
 // RemoveAntigravityEntry drops a permissions.allow rule.
-func RemoveAntigravityEntry(entry string) {
+func RemoveAntigravityEntry(entry string) { removeAntigravityEntry(entry, false) }
+
+func removeAntigravityEntry(entry string, preverified bool) {
 	want := entry
 	files := antigravitySettingsFiles()
 	if strings.HasPrefix(entry, "command(") {
@@ -1020,7 +1022,7 @@ func RemoveAntigravityEntry(entry string) {
 		out := make([]any, 0, len(arr))
 		dropped := false
 		for _, e := range arr {
-			if s, ok := e.(string); ok && s == want && antigravityPermissionManaged(entry, f) {
+			if s, ok := e.(string); ok && s == want && (preverified || antigravityPermissionManaged(entry, f)) {
 				dropped = true
 				continue
 			}
@@ -1041,6 +1043,9 @@ func RemoveAntigravityEntry(entry string) {
 }
 
 func antigravityPermissionManaged(entry, settingsFile string) bool {
+	if entry == "command(echo)" {
+		return true // legacy context-mode cleanup target
+	}
 	if entry == "command(rtk)" || entry == "command(rtk )" {
 		raw, ok := util.ReadFileSafe(antigravityHooksFile())
 		if !ok {
@@ -1148,7 +1153,7 @@ func ConfigureAntigravityMcp(toolID string) (changed bool, file string) {
 		if toolID == "codegraph" {
 			RemoveAntigravityCodegraphToolDefs()
 		}
-		removeAntigravityMcpFromFiles(toolID, dropAliasedFiles(antigravityLegacyMcpFiles(), antigravityMcpConfigFiles()...))
+		removeAntigravityMcpFromFiles(toolID, dropAliasedFiles(antigravityLegacyMcpFiles(), antigravityMcpConfigFiles()...), true)
 		AllowAntigravityEntry("mcp(" + toolID + "/*)")
 	}
 	return changed, file
@@ -1383,14 +1388,17 @@ var antigravity = &core.AgentManifest{
 // RemoveAntigravityMcp deletes mcpServers.<tool> from supported and legacy MCP config surfaces.
 func RemoveAntigravityMcp(toolID string) bool {
 	files := append(antigravityMcpConfigFiles(), antigravityLegacyMcpFiles()...)
-	changed := removeAntigravityMcpFromFiles(toolID, files)
-	if changed {
-		RemoveAntigravityEntry("mcp(" + toolID + "/*)")
+	entry := "mcp(" + toolID + "/*)"
+	// Capture managed-ness before deleting the entry it is derived from.
+	managed := antigravityPermissionManaged(entry, "")
+	changed := removeAntigravityMcpFromFiles(toolID, files, false)
+	if changed && managed {
+		removeAntigravityEntry(entry, true)
 	}
 	return changed
 }
 
-func removeAntigravityMcpFromFiles(toolID string, files []string) bool {
+func removeAntigravityMcpFromFiles(toolID string, files []string, cleanPermission bool) bool {
 	anyChanged := false
 	entry := "mcp(" + toolID + "/*)"
 	for _, f := range files {
@@ -1414,10 +1422,11 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) bool {
 				}
 			}
 		}
-		if !managed {
+		if !managed && !cleanPermission {
 			continue
 		}
-		changed := true
+		changed := managed
+		permStripped := false
 		if p, ok := cfg.Get("permissions"); ok {
 			if pm, ok := p.(*util.OrderedMap); ok {
 				if v, ok := pm.Get("allow"); ok {
@@ -1442,7 +1451,7 @@ func removeAntigravityMcpFromFiles(toolID string, files []string) bool {
 				}
 			}
 		}
-		if changed && util.WriteFile(f, util.StringifyJSON(cfg)) == nil {
+		if (changed || permStripped) && util.WriteFile(f, util.StringifyJSON(cfg)) == nil {
 			anyChanged = true
 		}
 	}

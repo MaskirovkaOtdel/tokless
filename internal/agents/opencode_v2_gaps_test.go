@@ -10,7 +10,7 @@ import (
 	"github.com/HoangP8/tokless/internal/util"
 )
 
-// captureStdout returns what fn printed on stdout.
+// captureStdout returns what fn printed on stdout and stderr (warnings go to stderr).
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -18,7 +18,9 @@ func captureStdout(t *testing.T, fn func()) string {
 		t.Fatal(err)
 	}
 	old := os.Stdout
+	oldErr := os.Stderr
 	os.Stdout = w
+	os.Stderr = w
 	done := make(chan string, 1)
 	go func() {
 		b, _ := io.ReadAll(r)
@@ -26,6 +28,7 @@ func captureStdout(t *testing.T, fn func()) string {
 	}()
 	fn()
 	os.Stdout = old
+	os.Stderr = oldErr
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}

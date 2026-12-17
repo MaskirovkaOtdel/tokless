@@ -556,6 +556,13 @@ func RunInit(opts InitOptions) int {
 		agent := core.GetAgent(agentID)
 		wireBar.Begin(agent.Label)
 		var failed []string
+		if opts.DryRun {
+			// Dry-run payload lines are captured for reprint; quiet would
+			// suppress them before they ever reach the capture.
+			prevQuiet := util.Quiet()
+			util.SetQuiet(false)
+			defer util.SetQuiet(prevQuiet)
+		}
 		wireOut, _ := util.CaptureLogs(func() error {
 			if !opts.Add {
 				if unwireFailed := runExcludedToolsUnwire(agentID, allTools, tools, opts); len(unwireFailed) > 0 {

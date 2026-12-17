@@ -359,7 +359,7 @@ func TestConfigureOpenCodeMcpHealsOutdatedV2Entry(t *testing.T) {
 	if err := util.WriteFile(v1Path, staleV1); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"mcp":{"servers":{"context-mode":{"type":"local","command":["context-mode","serve"],"disabled":false}}}}`
+	body := `{"mcp":{"servers":{"context-mode":{"type":"local","command":["/old/tokless","run-mcp","--context-mode","context-mode"],"disabled":false}}}}`
 	if err := util.WriteFile(v2Path, body); err != nil {
 		t.Fatal(err)
 	}
