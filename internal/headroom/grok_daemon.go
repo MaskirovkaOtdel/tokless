@@ -133,7 +133,7 @@ func StartGrokOAuthProxy() error {
 	cmd := exec.Command(bin, args...)
 	util.HideWindow(cmd) // daemon, output to log file
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = headroomChildEnv()
+	cmd.Env = proxyDaemonEnv() // strip target-URL overrides like the main proxy
 	if err := proxySpawn(cmd); err != nil {
 		return fmt.Errorf("grok proxy failed to start: %w", err)
 	}
@@ -152,7 +152,7 @@ func StartGrokOAuthProxy() error {
 		return grokRollbackWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("grok proxy ownership record: %w", err))
 	}
 	pidRaw, pidExists := util.ReadFileSafe(pidFile)
-	deadline := proxyNow().Add(proxyReadyTimeout)
+	deadline := proxyNow().Add(headroomProxyReadyTimeout)
 	for proxyNow().Before(deadline) {
 		if err := startupExitError(cmd.Process, "grok proxy", pidFile, pidRaw, pidExists, logFile); err != nil {
 			return err
@@ -170,7 +170,7 @@ func StartGrokOAuthProxy() error {
 		}
 		proxySleep(proxyPollInterval)
 	}
-	return grokRollbackWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("grok proxy did not become ready within %s — see %s", proxyReadyTimeout, logFile))
+	return grokRollbackWithIdentity(cmd.Process, pidFile, &identity, fmt.Errorf("grok proxy did not become ready within %s — see %s", headroomProxyReadyTimeout, logFile))
 }
 
 // ClearStaleGrokProxyRecord removes an orphaned ownership record only when the
