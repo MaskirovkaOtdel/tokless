@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HoangP8/tokless/internal/agents"
 	"github.com/HoangP8/tokless/internal/tools"
@@ -39,6 +40,8 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	exe, args := resolveMcpCommand(path, argv)
 	cmd := exec.Command(exe, args...)
 	util.HideWindow(cmd) // MCP server child, often a cmd /c shim; stdio is piped
+	util.PrepareCommandForTreeKill(cmd)
+	cmd.WaitDelay = time.Second
 	cmd.Env = mcpChildEnv(env)
 	cmd.Stderr = stderr
 	if allowed := mcpToolPolicies[tool]; len(allowed) > 0 {
@@ -57,8 +60,18 @@ func runMcpProxyIOAfterStart(agent, path string, argv, env []string, input io.Re
 	if afterStart != nil {
 		afterStart()
 	}
-	io.Copy(output, stdout)
-	return waitExit(cmd)
+	// A grandchild inheriting stdout can block Copy after the child exits;
+	// bound the drain, then kill the tree.
+	copied := make(chan struct{})
+	go func() { _, _ = io.Copy(output, stdout); close(copied) }()
+	code := waitExit(cmd)
+	select {
+	case <-copied:
+	case <-time.After(mcpShutdownGrace):
+		util.KillProcessTree(cmd)
+		<-copied
+	}
+	return code
 }
 
 // contextModeTools is the union allowlist across versions.
@@ -120,7 +133,7 @@ func runBoundedMcpProxy(cmd *exec.Cmd, input io.Reader, output io.Writer, allowe
 	}()
 	outputErr := scanMcpOutput(stdout, lockedOutput, listIDs, allowed, instructions)
 	_ = stdin.Close() // Upstream EOF must not wait for a client that keeps stdin open.
-	code := waitExit(cmd)
+	code := waitExitGrace(cmd)
 	if outputErr != nil || code != 0 {
 		return 1
 	}
@@ -744,6 +757,22 @@ func normalizedCmdBatchArgs(command string, args []string, windows bool) []strin
 		out[1] = strings.ReplaceAll(out[1], "/", "\\")
 	}
 	return out
+}
+
+// mcpShutdownGrace bounds how long shutdown waits for a server that ignores
+// stdin EOF before force-killing its process tree.
+var mcpShutdownGrace = 5 * time.Second
+
+func waitExitGrace(cmd *exec.Cmd) int {
+	done := make(chan int, 1)
+	go func() { done <- waitExit(cmd) }()
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(mcpShutdownGrace):
+		util.KillProcessTree(cmd)
+		return <-done
+	}
 }
 
 func waitExit(cmd *exec.Cmd) int {
