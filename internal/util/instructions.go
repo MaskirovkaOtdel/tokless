@@ -94,10 +94,29 @@ func InstallCursorProjectRules(workspace string, dryRun bool, add []string) (boo
 			}
 			continue
 		}
-		if _, err := os.Stat(path); err == nil {
+		if info, err := os.Lstat(path); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				if _, err := os.Stat(path); err != nil {
+					// Dangling symlink: writing would create the target,
+					// possibly outside the workspace. Refuse.
+					return false, fmt.Errorf("Cursor rule %s is a dangling symlink; refusing to create its target", spec.Filename)
+				}
+			}
 			continue
 		}
-		if err := os.WriteFile(path, []byte(CursorProjectRuleContent(spec)), 0o644); err != nil {
+		// O_EXCL so a symlink planted after the check is not followed.
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
+		}
+		if _, err := f.WriteString(CursorProjectRuleContent(spec)); err != nil {
+			_ = f.Close()
+			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
+		}
+		if err := f.Close(); err != nil {
 			return false, fmt.Errorf("write Cursor rule %s: %w", spec.Filename, err)
 		}
 	}

@@ -111,3 +111,22 @@ func TestInstallCursorProjectRulesRequiresWorkspace(t *testing.T) {
 		t.Fatal("empty workspace was accepted")
 	}
 }
+
+func TestInstallCursorProjectRulesRefusesDanglingSymlink(t *testing.T) {
+	workspace := t.TempDir()
+	rulesDir := filepath.Join(workspace, ".cursor", "rules")
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.mdc")
+	link := filepath.Join(rulesDir, CursorProjectRuleSpecs()[0].Filename)
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if ok, err := InstallCursorProjectRules(workspace, false, nil); err == nil || ok {
+		t.Fatalf("dangling symlink accepted: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatal("target outside workspace was created")
+	}
+}

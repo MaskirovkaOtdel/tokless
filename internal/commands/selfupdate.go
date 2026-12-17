@@ -169,10 +169,15 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 		exe = real
 	}
 	base := fmt.Sprintf("https://github.com/%s/%s/releases/download/v%s", owner, repo, latest)
-	download := exe + ".download"
-	_ = os.Remove(download)
-	if err := downloadFile(ctx, base+"/"+asset, download); err != nil {
-		_ = os.Remove(download)
+	// O_EXCL random temp in the exe dir: a pre-planted symlink at a
+	// predictable path must not redirect the download write.
+	tmp, err := os.CreateTemp(filepath.Dir(exe), filepath.Base(exe)+".download-*")
+	if err != nil {
+		return err
+	}
+	download := tmp.Name()
+	defer os.Remove(download)
+	if err := downloadToFile(ctx, base+"/"+asset, tmp); err != nil {
 		return err
 	}
 	want, err := releaseChecksum(ctx, base+"/SHA256SUMS", asset)
@@ -185,7 +190,13 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 		return err
 	}
 	if runtime.GOOS != "windows" {
-		if err := os.Chmod(download, 0o755); err != nil {
+		// Preserve the installed mode (plus owner exec); never widen a
+		// deliberately restricted install to 0o755.
+		mode := os.FileMode(0o755)
+		if info, err := os.Stat(exe); err == nil {
+			mode = info.Mode().Perm() | 0o100
+		}
+		if err := os.Chmod(download, mode); err != nil {
 			_ = os.Remove(download)
 			return err
 		}
@@ -197,25 +208,30 @@ func selfUpdateDirect(ctx context.Context, latest string) error {
 	return nil
 }
 
-func downloadFile(ctx context.Context, url, path string) error {
+// downloadToFile streams url into the already-created temp file and fsyncs
+// it, so the swap never renames a partially flushed image into place.
+func downloadToFile(ctx context.Context, url string, f *os.File) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
 	req.Header.Set("User-Agent", "tokless-self-update")
 	resp, err := (&http.Client{Timeout: 300 * time.Second}).Do(req)
 	if err != nil {
+		_ = f.Close()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = f.Close()
 		return fmt.Errorf("download status %s", resp.Status)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -276,7 +292,24 @@ func verifySHA256(path, want string) error {
 // swapBinary replaces the running exe with the verified download.
 func swapBinary(exe, download string) error {
 	if runtime.GOOS != "windows" {
-		return os.Rename(download, exe)
+		// Backup first so a failed second rename (or a crash between
+		// renames) can roll back instead of leaving no binary.
+		old := fmt.Sprintf("%s.old.%d", exe, os.Getpid())
+		_ = os.Remove(old)
+		if err := os.Rename(exe, old); err != nil {
+			return err
+		}
+		if err := os.Rename(download, exe); err != nil {
+			if rerr := os.Rename(old, exe); rerr != nil {
+				return fmt.Errorf("%w (rollback failed: %v; backup at %s)", err, rerr, old)
+			}
+			return err
+		}
+		if err := util.SyncDir(filepath.Dir(exe)); err != nil {
+			return err
+		}
+		_ = os.Remove(old)
+		return nil
 	}
 	old := exe + ".old"
 	removeOldBinaries(exe)
