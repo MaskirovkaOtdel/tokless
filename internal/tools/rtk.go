@@ -1011,7 +1011,18 @@ func zcodeWireRtk() (bool, error) {
 		arr = append(arr, group)
 		events.Set("PreToolUse", arr)
 	}
-	hooks.Set("enabled", true)
+	if enabled, exists := hooks.Get("enabled"); exists {
+		if enabled != true {
+			// User disabled hooks; do not force-enable. Hook is
+			// installed but verify will report unwired.
+			if err := util.WriteFile(p, util.StringifyJSON(cfg)); err != nil {
+				return false, err
+			}
+			return zcodeRtkVerify(), nil
+		}
+	} else {
+		hooks.Set("enabled", true)
+	}
 	if err := util.WriteFile(p, util.StringifyJSON(cfg)); err != nil {
 		return false, err
 	}
@@ -1097,11 +1108,8 @@ func zcodeUnwireRtk() (bool, error) {
 	}
 	if hooks.Len() == 0 {
 		cfg.Delete("hooks")
-	} else if hooks.Len() == 1 {
-		if _, hasEnabled := hooks.Get("enabled"); hasEnabled {
-			cfg.Delete("hooks")
-		}
 	}
+	// A lone hooks.enabled may be user-owned; preserve it.
 	return util.WriteFile(p, util.StringifyJSON(cfg)) == nil, nil
 }
 
