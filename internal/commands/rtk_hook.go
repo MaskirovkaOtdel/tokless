@@ -131,6 +131,7 @@ func rtkRewrite(cmdLine string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), rtkRewriteTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, rtkPath, "rewrite", cmdLine)
+	util.HideWindow(cmd) // hot path, every shell command
 	// Bound pipe drain after kill: grandchildren (e.g. a .bat shim's child)
 	// can hold stdout open long after the direct child dies.
 	cmd.WaitDelay = time.Second

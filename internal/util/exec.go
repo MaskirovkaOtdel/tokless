@@ -63,6 +63,11 @@ func (b *cappedBuffer) String() string {
 // Run executes a command; Capture pipes stdio, Quiet discards it, else inherit.
 func Run(cmd string, args []string, opts RunOptions) ExecResult {
 	c := exec.Command(cmd, args...)
+	if opts.Capture || opts.Quiet {
+		// Piped/discarded spawn: no console window. Inherit mode is a
+		// foreground command the user watches, so it stays visible.
+		HideWindow(c)
+	}
 	if opts.Ctx != nil {
 		prepareCommandForTreeKill(c)
 		// Bound pipe drain after kill: grandchildren can hold stdout open.
