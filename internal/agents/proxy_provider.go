@@ -107,14 +107,82 @@ func proxyRouteStashLock() string {
 	return filepath.Join(util.HeadroomPathsResolved().Root, "byok.stash.lock")
 }
 
+// proxyStashLockTimeout bounds how long withProxyRouteStashLock waits to
+// acquire the stash lock before giving up. It is a var so tests can shorten
+// it (same pattern as util's npmInstallTimeout). A non-positive value
+// disables the timeout.
+var proxyStashLockTimeout = 30 * time.Second
+
+// proxyStashLockAbandonedAfter is how old a lock's mtime must be before it
+// is treated as abandoned even when its recorded PID is still alive.
+//
+// Trade-off: a live PID is not proof that the lock owner is alive. The PID
+// may have been recycled by an unrelated process, or the owner may be
+// wedged while holding the lock. A legitimate critical section under this
+// lock lasts milliseconds, so a lock untouched for several minutes cannot
+// be a healthy in-progress section. Taking it over does carry a small
+// risk: a merely very slow (not wedged) owner could resume afterwards and
+// write stash state based on a stale read, and its token check on release
+// only stops it deleting the new owner's lock file, not that stale write.
+// The threshold is therefore kept far above both the 10s stale threshold
+// and any plausible critical-section duration.
+var proxyStashLockAbandonedAfter = 5 * time.Minute
+
+// tryTakeOverProxyStashLock renames the lock file at path away so the
+// caller can retry acquiring it. When expectedContent is non-empty the
+// takeover is guarded by the token: the file is re-read immediately before
+// the rename and the renamed file is verified afterwards, so a lock that
+// was released and re-acquired by a new owner in between is restored
+// instead of stolen. Returns true when the old lock file was removed.
+func tryTakeOverProxyStashLock(path, expectedContent string) bool {
+	if expectedContent != "" {
+		content, err := os.ReadFile(path)
+		if err != nil || string(content) != expectedContent {
+			return false
+		}
+	}
+	stale := fmt.Sprintf("%s.stale.%d", path, time.Now().UnixNano())
+	if os.Rename(path, stale) != nil {
+		return false
+	}
+	if expectedContent != "" {
+		content, err := os.ReadFile(stale)
+		if err != nil || string(content) != expectedContent {
+			// We renamed away a different (newer) owner's lock. Put it
+			// back if the slot is still free; if a new lock has already
+			// appeared, drop the displaced file rather than clobber it.
+			if _, serr := os.Stat(path); os.IsNotExist(serr) {
+				_ = os.Rename(stale, path)
+			} else {
+				_ = os.Remove(stale)
+			}
+			return false
+		}
+	}
+	_ = os.Remove(stale)
+	return true
+}
+
 // withProxyRouteStashLock runs fn with an exclusive advisory lock held for the
 // duration of the call.
+//
+// Acquisition is bounded by proxyStashLockTimeout: a lock held by a
+// live-but-wedged owner (or by a lock file whose PID was recycled) would
+// otherwise spin here forever and hang every proxy configure/remove call.
+// On timeout a descriptive error is returned and fn is not run.
 func withProxyRouteStashLock(fn func() error) error {
 	if err := util.EnsureDir(util.HeadroomPathsResolved().Root); err != nil {
 		return err
 	}
 	path := proxyRouteStashLock()
 	token := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	started := time.Now()
+	timedOut := func() (error, bool) {
+		if proxyStashLockTimeout > 0 && time.Since(started) >= proxyStashLockTimeout {
+			return fmt.Errorf("timed out after %s waiting for proxy route stash lock %s (held by another process; if no tokless process is running, remove the lock file)", proxyStashLockTimeout, path), true
+		}
+		return nil, false
+	}
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -138,27 +206,46 @@ func withProxyRouteStashLock(fn func() error) error {
 		}
 		st, serr := os.Stat(path)
 		if serr != nil {
+			if err, ok := timedOut(); ok {
+				return err
+			}
 			continue
 		}
-		if time.Since(st.ModTime()) > 10*time.Second {
+		if age := time.Since(st.ModTime()); age > 10*time.Second {
 			content, rerr := os.ReadFile(path)
 			parts := strings.SplitN(strings.TrimSpace(string(content)), "-", 2)
 			pid, perr := strconv.Atoi(parts[0])
 			if rerr == nil && perr == nil && pid > 0 && pid == os.Getpid() {
-				time.Sleep(50 * time.Millisecond)
-				continue
-			}
-			live := false
-			if rerr == nil && perr == nil && pid > 0 {
-				live = proxyProcessAlive(pid)
-			}
-			if !live {
-				stale := fmt.Sprintf("%s.stale.%d", path, time.Now().UnixNano())
-				if os.Rename(path, stale) == nil {
-					_ = os.Remove(stale)
-					continue
+				// Same-PID re-entrancy guard: never steal our own
+				// lock; wait (bounded by the timeout above).
+			} else {
+				live := false
+				if rerr == nil && perr == nil && pid > 0 {
+					live = proxyProcessAlive(pid)
+				}
+				switch {
+				case !live:
+					// Dead owner: existing stale takeover.
+					if tryTakeOverProxyStashLock(path, "") {
+						continue
+					}
+				case proxyStashLockAbandonedAfter > 0 && age > proxyStashLockAbandonedAfter:
+					// Live PID but an untouched lock this old is
+					// abandoned (wedged owner or recycled PID);
+					// see proxyStashLockAbandonedAfter. Guard the
+					// takeover by the exact token we read.
+					expected := ""
+					if rerr == nil {
+						expected = string(content)
+					}
+					if expected != "" && tryTakeOverProxyStashLock(path, expected) {
+						continue
+					}
 				}
 			}
+		}
+		if err, ok := timedOut(); ok {
+			return err
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
