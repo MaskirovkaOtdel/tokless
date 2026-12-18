@@ -110,6 +110,9 @@ func ConfigureOmpMcp(toolID string) (changed bool, file string) {
 	f := ompMcpFile()
 	_ = util.EnsureDir(filepath.Dir(f))
 	raw, _ := util.ReadFileSafe(f)
+	if util.HasJSONCComments(raw) {
+		return false, f
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -255,6 +258,9 @@ func ompStrings(v any) ([]string, bool) {
 func RemoveOmpMcp(toolID string) bool {
 	raw, ok := util.ReadFileSafe(ompMcpFile())
 	if !ok {
+		return false
+	}
+	if util.HasJSONCComments(raw) {
 		return false
 	}
 	cfg := util.TryParseJsonc(raw)

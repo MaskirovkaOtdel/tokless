@@ -24,6 +24,9 @@ func ConfigureAmpMcp(toolID string) (bool, string) {
 	p := util.AmpPathsResolved()
 	_ = util.EnsureDir(p.Dir)
 	raw, _ := util.ReadFileSafe(p.Config)
+	if util.HasJSONCComments(raw) {
+		return false, p.Config
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		if strings.TrimSpace(raw) != "" {
@@ -89,6 +92,9 @@ func removeAmpMcp(toolID string) bool {
 	if !ok {
 		return false
 	}
+	if util.HasJSONCComments(raw) {
+		return false
+	}
 	cfg := util.TryParseJsonc(raw)
 	if cfg == nil {
 		return false
@@ -122,6 +128,9 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 			path := pathFn()
 			_ = util.EnsureDir(filepath.Dir(path))
 			raw, _ := util.ReadFileSafe(path)
+			if util.HasJSONCComments(raw) {
+				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: config %s contains JSONC comments; refusing to rewrite it and drop them", req.ToolID, path)}
+			}
 			cfg := util.TryParseJsonc(raw)
 			if cfg == nil {
 				if strings.TrimSpace(raw) != "" {
@@ -147,6 +156,9 @@ func jsonMcpAdapter(id string, pathFn func() string, nested string) agentMcpAdap
 		remove: func(req core.McpRequest) core.McpReply {
 			path := pathFn()
 			raw, _ := util.ReadFileSafe(path)
+			if util.HasJSONCComments(raw) {
+				return core.McpReply{File: path, Err: fmt.Errorf("mcp %s: config %s contains JSONC comments; refusing to rewrite it and drop them", req.ToolID, path)}
+			}
 			cfg := util.TryParseJsonc(raw)
 			if cfg == nil {
 				if strings.TrimSpace(raw) != "" {
