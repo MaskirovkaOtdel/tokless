@@ -105,10 +105,10 @@ command:
 			defer tools.RefreshProjectmemRuleFiles(root)
 			stop := make(chan os.Signal, 1)
 			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+			defer signal.Stop(stop)
 			go func() {
-				<-stop
-				tools.RefreshProjectmemRuleFiles(root)
-				os.Exit(0)
+				sig := <-stop
+				os.Exit(projectmemSignalExit(sig, func() { tools.RefreshProjectmemRuleFiles(root) }))
 			}()
 		}
 	}
@@ -359,4 +359,19 @@ func RunProjectmemHook(format string) int {
 		fmt.Println(text)
 	}
 	return 0
+}
+
+// projectmemSignalExit refreshes projectmem rule files on termination
+// and returns the exit code the process must report: the conventional
+// 128+signal (130 for SIGINT, 143 for SIGTERM), never 0. Reporting a
+// signal termination as success hid shutdowns from supervisors and
+// skipped the proxied server's own exit-code propagation.
+func projectmemSignalExit(sig os.Signal, refresh func()) int {
+	if refresh != nil {
+		refresh()
+	}
+	if s, ok := sig.(syscall.Signal); ok {
+		return 128 + int(s)
+	}
+	return 1
 }
