@@ -125,6 +125,7 @@ func liveHook(fields []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, fields[1:]...)
+	util.HideWindow(cmd)
 	cmd.Stdin = bytes.NewReader(nil)
 	var stderr bytes.Buffer
 	cmd.Stdout = &bytes.Buffer{}
@@ -228,6 +229,7 @@ func liveCmdBatchVersion(comspec, batch string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, comspec, "/c", batch, "--version")
+	util.HideWindow(cmd) // cmd /c shim probe
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if err != nil {
@@ -248,6 +250,7 @@ func liveCodegraphVersion(exe string, args []string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
+	util.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil && isSpawnFail(err, string(out)) {
 		return "mcp not runnable: " + shortPath(exe)
