@@ -247,6 +247,15 @@ func toolStillWired(tool *core.ToolManifest, agentID string) bool {
 
 func RunInit(opts InitOptions) int {
 	util.SetQuiet(!opts.Verbose)
+	if !opts.DryRun {
+		releaseLock, lockErr := acquireConfigLock()
+		if lockErr != nil {
+			util.SetQuiet(false)
+			util.L.Err("config lifecycle lock: " + lockErr.Error())
+			return 1
+		}
+		defer releaseLock()
+	}
 	agents.ProjectLocalDisabled = opts.NoProject
 	defer func() { agents.ProjectLocalDisabled = false }()
 	if os.Getenv("TOKLESS_INSTALLER_RUN") == "1" {
@@ -308,10 +317,12 @@ func RunInit(opts InitOptions) int {
 	toolBar := util.NewSectionProgress("Tools")
 	toolBar.Start(len(installTools))
 	installLogs := map[string]string{}
+	var installFailures []string
 	for _, tool := range installTools {
 		toolBar.Begin(tool.Label)
 		if toolNeedsNode(tool) && !nodeOK {
 			toolBar.Fail("needs Node.js or Bun — https://nodejs.org/en/download · https://bun.sh")
+			installFailures = append(installFailures, tool.Label)
 			continue
 		}
 		report := func(phase string, frac float64) { toolBar.Step(phase, frac) }
@@ -325,9 +336,11 @@ func RunInit(opts InitOptions) int {
 		case err != nil:
 			toolBar.Fail(firstLine(err.Error()))
 			installLogs[tool.Label] = logs
+			installFailures = append(installFailures, tool.Label)
 		case !installed:
 			toolBar.Fail("install failed")
 			installLogs[tool.Label] = logs
+			installFailures = append(installFailures, tool.Label)
 		default:
 			toolBar.Complete(toolVersionNote(tool))
 		}
@@ -367,6 +380,9 @@ func RunInit(opts InitOptions) int {
 			util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Non-interactive shell and no compatible agents detected — nothing to wire.")
 			util.TreeLeaf(util.C.Gray("Run tokless in a terminal to pick agents, or: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
 			util.L.Raw("")
+			if len(installFailures) > 0 {
+				return 1
+			}
 			return 0
 		}
 		labels := make([]string, len(requested))
@@ -406,6 +422,9 @@ func RunInit(opts InitOptions) int {
 				util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " No compatible agents detected — nothing to wire.")
 				util.TreeLeaf(util.C.Gray("Install an agent, then re-run tokless; or select one explicitly: ") + util.C.Cyan("tokless --agents claude,opencode,codex"))
 				util.L.Raw("")
+				if len(installFailures) > 0 {
+					return 1
+				}
 				return 0
 			}
 		} else {
@@ -694,9 +713,12 @@ func RunInit(opts InitOptions) int {
 			joinComma(failed) + " not wired. Run " + util.C.Cyan("tokless doctor") + " for details.")
 		printFailureDetail(map[string]string{core.GetAgent(id).Label: wireLogs[id]})
 	}
+	if len(installFailures) > 0 {
+		util.TreeLeaf(util.C.Yellow(util.Sym.Warn) + " Tools failed to install: " + joinComma(installFailures) + ". Run " + util.C.Cyan("tokless doctor") + " for details.")
+	}
 	printRepoFooter(true)
 	util.L.Raw("")
-	if len(failures) > 0 {
+	if len(failures) > 0 || len(installFailures) > 0 {
 		return 1
 	}
 	if opts.Add {
