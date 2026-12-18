@@ -972,7 +972,7 @@ func StartProxy() error {
 	if err := util.EnsureDir(filepath.Dir(logFile)); err != nil {
 		return err
 	}
-	log, err := os.Create(logFile)
+	log, err := openDaemonLog(logFile)
 	if err != nil {
 		return err
 	}
