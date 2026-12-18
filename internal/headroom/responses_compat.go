@@ -3,6 +3,7 @@ package headroom
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -26,16 +27,44 @@ type responsesCompatTransport struct {
 	inner http.RoundTripper
 }
 
+// maxResponsesRequestBodyBytes bounds the request body the compat
+// transport buffers in memory before rewriting it. Without a bound a
+// multi-GB POST balloons gateway memory several times over before the
+// upstream is ever contacted. It is a var so tests can shrink it.
+var maxResponsesRequestBodyBytes int64 = 32 << 20
+
+func requestEntityTooLargeResponse(req *http.Request) *http.Response {
+	body := "request body too large\n"
+	return &http.Response{
+		Status:        fmt.Sprintf("%d %s", http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge)),
+		StatusCode:    http.StatusRequestEntityTooLarge,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        make(http.Header),
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+	}
+}
+
 func (t *responsesCompatTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodPost || (req.URL.Path != "/v1/responses" && req.URL.Path != "/responses") {
 		return t.inner.RoundTrip(req)
 	}
 	var nsMap map[string][2]string
 	if req.Body != nil {
-		raw, err := io.ReadAll(req.Body)
+		if req.ContentLength > maxResponsesRequestBodyBytes {
+			_ = req.Body.Close()
+			return requestEntityTooLargeResponse(req), nil
+		}
+		raw, err := io.ReadAll(io.LimitReader(req.Body, maxResponsesRequestBodyBytes+1))
 		_ = req.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		if int64(len(raw)) > maxResponsesRequestBodyBytes {
+			return requestEntityTooLargeResponse(req), nil
 		}
 		body := raw
 		if rewritten, m, ok := flattenResponsesTools(raw); ok {

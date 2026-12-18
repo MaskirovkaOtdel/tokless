@@ -74,7 +74,18 @@ func (p *reverseProxyBufferPool) Put(b []byte) {
 
 var byokBufferPool = newReverseProxyBufferPool()
 
-var byokTransportFactory = func() http.RoundTripper {
+// llmResponseHeaderTimeout bounds how long the LLM data path waits for
+// upstream response headers. Reasoning models routinely take longer than
+// the old 60s bound to produce a first byte on non-streaming calls, so
+// healthy upstreams were cut off with a 502. Streaming responses deliver
+// headers promptly, so a generous bound still fails genuinely dead
+// upstreams while tolerating slow ones. It is a var so tests can shrink
+// it to test-scale values.
+var llmResponseHeaderTimeout = 10 * time.Minute
+
+var byokTransportFactory = newByokTransport
+
+func newByokTransport() http.RoundTripper {
 	return &http.Transport{
 		DialContext:           safeDialContext,
 		Proxy:                 nil,
@@ -82,7 +93,7 @@ var byokTransportFactory = func() http.RoundTripper {
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: llmResponseHeaderTimeout,
 	}
 }
 
@@ -520,7 +531,11 @@ func RunBYOKGatewayServe() error {
 			return fmt.Errorf("acquire BYOK lane %s: %w", lane.ID, err)
 		}
 	}
-	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
+	// No ReadTimeout: it bounds reading the whole request body, and the
+	// old 30s value cut off large bodies arriving over slow links.
+	// ReadHeaderTimeout still bounds header parsing, and WriteTimeout
+	// stays 0 so long streaming responses are never cut off.
+	server := &http.Server{Handler: BYOKGatewayHandlerWithCoordinator(coordinator), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 90 * time.Second}
 	byokGatewayState.Lock()
 	byokGatewayState.listener, byokGatewayState.server = listener, server
 	byokGatewayState.Unlock()
