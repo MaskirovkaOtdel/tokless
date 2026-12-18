@@ -1189,11 +1189,38 @@ func ompYamlRestoreRole(raw, previous string) (string, bool) {
 			continue
 		}
 		for j := i + 1; j < len(lines); j++ {
-			ci, ck, _, _ := ompYamlKeyLine(lines[j])
+			ci, ck, _, value := ompYamlKeyLine(lines[j])
 			if ci == 0 {
 				break
 			}
 			if ck == "default" {
+				if previous == "" {
+					// No role existed before configure: an empty
+					// previous value means the managed line must be
+					// removed, not rewritten as an empty `default:`.
+					// A value the user changed after configure is
+					// left alone.
+					if value != ompRoleTarget() {
+						return raw, false
+					}
+					lines = append(lines[:j], lines[j+1:]...)
+					hasChild := false
+					for _, rest := range lines[i+1:] {
+						ri, _, _, _ := ompYamlKeyLine(rest)
+						if strings.TrimSpace(rest) == "" {
+							continue
+						}
+						if ri == 0 {
+							break
+						}
+						hasChild = true
+						break
+					}
+					if !hasChild {
+						lines = append(lines[:i], lines[i+1:]...)
+					}
+					return strings.Join(lines, "\n"), true
+				}
 				lines[j] = strings.Repeat(" ", ci) + "default: " + previous
 				return strings.Join(lines, "\n"), true
 			}
