@@ -1,0 +1,6 @@
+Applied patch to 'internal/commands/disable.go' cleanly.
+Applied patch to 'internal/commands/init.go' cleanly.
+Falling back to direct application...
+Falling back to direct application...
+Applied patch to 'internal/commands/update.go' cleanly.
+Applied patch to 'internal/headroom/proxy.go' cleanly.
