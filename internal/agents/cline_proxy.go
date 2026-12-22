@@ -218,6 +218,62 @@ func clineManagedValues(v any) bool {
 	return clineDesiredValues(v) || clineRoutedValues(v)
 }
 
+// clineStoredManagedValues reports whether v carries the managed identity
+// wire time always writes into a reserved slot, independent of the current
+// environment: the managed provider type and proxy endpoint, a non-empty
+// apiKey and model, and no headroom upstream header (the routed variant is
+// covered by clineRoutedValues). Unlike clineDesiredValues it does not
+// compare the apiKey or model against today's TOKLESS_PROXY_KEY /
+// TOKLESS_PROXY_MODEL, so an entry wired under custom env values is still
+// recognised when removal runs without them. Removal path only: configure
+// and detection keep using clineManagedValues, and removal without the
+// wire-time ownership state file still requires clineDesiredValues, so a
+// foreign entry a user placed in the reserved slot themselves - different
+// provider or endpoint, or empty apiKey/model - is never removed.
+func clineStoredManagedValues(v any) bool {
+	settings, ok := clineSettingsOf(v)
+	if !ok {
+		return false
+	}
+	for key, want := range map[string]any{
+		"provider": clineProviderType,
+		"baseUrl":  ProxyEndpointFor("cline"),
+	} {
+		have, present := settings.Get(key)
+		if !present || !jsonValueEqual(have, want) {
+			return false
+		}
+	}
+	for _, key := range []string{"apiKey", "model"} {
+		s, ok := settingsValue(settings, key).(string)
+		if !ok || s == "" {
+			return false
+		}
+	}
+	if headers, present := settings.Get("headers"); present {
+		h, ok := headers.(*util.OrderedMap)
+		if !ok {
+			return false
+		}
+		if _, exists := h.Get(headroomBaseURLHeader); exists {
+			return false
+		}
+	}
+	return true
+}
+
+// clineReservedSlotForRemoval is clineReservedSlot with removal-path
+// recognition, so an entry wired under custom env values can still be
+// found for removal when the current environment no longer matches it.
+func clineReservedSlotForRemoval(providers *util.OrderedMap) (string, any, bool) {
+	for _, name := range []string{clineProviderName, clineLegacyProviderName} {
+		if v, ok := providers.Get(name); ok && (clineManagedValues(v) || clineStoredManagedValues(v)) {
+			return name, v, true
+		}
+	}
+	return "", nil, false
+}
+
 func settingsValue(settings *util.OrderedMap, key string) any {
 	v, _ := settings.Get(key)
 	return v
@@ -365,7 +421,7 @@ func clineStateOwnsCurrent(raw string, current any) bool {
 	}
 	originalValue, exists := state.Get("provider")
 	if !exists || originalValue == nil {
-		return clineManagedValues(current)
+		return clineManagedValues(current) || clineStoredManagedValues(current)
 	}
 	original, ok := originalValue.(*util.OrderedMap)
 	if !ok {
@@ -395,7 +451,7 @@ func removeClineProxyLocked() bool {
 	if err != nil {
 		return false
 	}
-	slot, existing, managed := clineReservedSlot(providers)
+	slot, existing, managed := clineReservedSlotForRemoval(providers)
 	if !managed {
 		return false
 	}

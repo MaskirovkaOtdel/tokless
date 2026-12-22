@@ -455,3 +455,80 @@ func TestClineHeaderEntryWithMismatchedModelKeyNotManaged(t *testing.T) {
 		}
 	}
 }
+
+// Regression (#133): an entry wired with custom TOKLESS_PROXY_MODEL /
+// TOKLESS_PROXY_KEY values must still be removed when disable runs without
+// that env. The stored entry no longer matches the values the current
+// environment would write, but the wire-time ownership state file attests
+// it is ours, so removal recognises the stored managed identity instead.
+func TestClineRemoveAfterEnvChangeDropsCustomWiredEntry(t *testing.T) {
+	clineProxyTestHome(t)
+	t.Setenv("TOKLESS_PROXY_MODEL", "custom-proxy-model")
+	t.Setenv("TOKLESS_PROXY_KEY", "custom-wire-key")
+	file := clineProvidersFile()
+	if changed, _ := ConfigureClineProxy(); !changed {
+		t.Fatal("configure did not wire the namespaced slot")
+	}
+	if !util.Exists(clineProviderStateFile()) {
+		t.Fatal("configure did not write the ownership state file")
+	}
+
+	t.Setenv("TOKLESS_PROXY_MODEL", "")
+	t.Setenv("TOKLESS_PROXY_KEY", "")
+	if !RemoveClineProxy() {
+		t.Fatal("remove left the custom-wired entry behind after the env changed")
+	}
+	raw, _ := util.ReadFileSafe(file)
+	if _, ok := clineProvidersOf(t, raw).Get(clineProviderName); ok {
+		t.Fatalf("tokless-headroom entry left behind:\n%s", raw)
+	}
+}
+
+// Positive control: disable with the same custom env still set removes the
+// entry, as before.
+func TestClineRemoveWithSameCustomEnvDropsEntry(t *testing.T) {
+	clineProxyTestHome(t)
+	t.Setenv("TOKLESS_PROXY_MODEL", "custom-proxy-model")
+	t.Setenv("TOKLESS_PROXY_KEY", "custom-wire-key")
+	file := clineProvidersFile()
+	if changed, _ := ConfigureClineProxy(); !changed {
+		t.Fatal("configure did not wire the namespaced slot")
+	}
+	if !RemoveClineProxy() {
+		t.Fatal("remove failed with the wiring env still set")
+	}
+	raw, _ := util.ReadFileSafe(file)
+	if _, ok := clineProvidersOf(t, raw).Get(clineProviderName); ok {
+		t.Fatalf("tokless-headroom entry left behind:\n%s", raw)
+	}
+}
+
+// Safety control: a foreign entry under the reserved name is never removed,
+// even when an ownership state file with no prior provider is present - a
+// different provider/endpoint identity, or an empty apiKey, is not the
+// stored managed identity.
+func TestClineForeignEntryWithNilProviderStateNotRemoved(t *testing.T) {
+	clineProxyTestHome(t)
+	file := clineProvidersFile()
+	seeds := []string{
+		`{"providers":{"` + clineProviderName + `":{"settings":{"provider":"anthropic","apiKey":"sk-foreign","model":"claude-sonnet","baseUrl":"https://api.foreign.test"}}}}`,
+		`{"providers":{"` + clineProviderName + `":{"settings":{"provider":"` + clineProviderType + `","apiKey":"","model":"gpt-4o","baseUrl":"` + ProxyEndpointFor("cline") + `"}}}}`,
+	}
+	for _, seed := range seeds {
+		if err := util.WriteFile(file, seed); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteFile(clineProviderStateFile(), util.StringifyJSON(map[string]any{
+			"provider":         nil,
+			"lastUsedProvider": nil,
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if RemoveClineProxy() {
+			t.Fatalf("remove deleted a foreign entry:\n%s", seed)
+		}
+		if raw, _ := util.ReadFileSafe(file); raw != seed {
+			t.Fatalf("foreign entry changed by remove:\n%s", raw)
+		}
+	}
+}
